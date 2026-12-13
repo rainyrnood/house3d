@@ -1845,7 +1845,7 @@ var vw = 1, vh = 1, insetTop = 0, insetBottom = 0, hintOn = true, insetStale = f
 var ALL_TH = -Math.PI / 4, ALL_PH = 0.6;
 var cam = { th: ALL_TH, ph: ALL_PH, r: 22, fov: 35, tx: 0, ty: 1, tz: 0, off: 0 };
 var cur = { th: ALL_TH, ph: ALL_PH, r: 22, fov: 35, tx: 0, ty: 1, tz: 0, off: 0 };
-var tau = 0.09, curView = 'all', shown = 'all', preset = true, dirty = true, raf = 0, lastT = 0, eyeMode = false;
+var tau = 0.09, curView = 'all', shown = 'all', preset = true, dirty = true, raf = 0, lastT = 0, eyeMode = false, spin = false;
 var compassEl = $('compass'), compassA = null;
 function roomById(id) { for (var i = 0; i < ROOMS.length; i++) if (ROOMS[i].id === id) return ROOMS[i]; return null; }
 var OW = { id: 'living', d: 0.5, at: false };
@@ -1902,6 +1902,7 @@ function setView(id, instant, keep) {
     var xa = MX(X[r.box[0]]), xb = MX(X[r.box[1]]), za = MZ(Y[r.box[2]]), zb = MZ(Y[r.box[3]]);
     box = { x0: Math.min(xa, xb), x1: Math.max(xa, xb), y0: 0, y1: G.H * 0.75, z0: Math.min(za, zb), z1: Math.max(za, zb) };
   } else { id = 'all'; th = ALL_TH; ph = ALL_PH; box = bounds; }
+  spin = eyeMode && id === 'out';
   eyeMode = id === 'out'; OW.at = eyeMode;
   if (!eyeMode && openSheet === 'wins') showSheet(null, true);
   M.glass.opacity = eyeMode ? 0.07 : 0.34;
@@ -1974,10 +1975,14 @@ function applyCamera() {
   if (a !== compassA) { compassA = a; compassEl.style.setProperty('--a', a + 'rad'); }
 }
 function step(dt) {
-  var k = 1 - Math.exp(-dt / tau), active = false, key;
+  var k = 1 - Math.exp(-dt / tau), active = false, key, e0 = eyeMode && spin ? eyePos(cur) : null, e1 = e0 ? eyePos(cam) : null;
   for (key in cam) {
     var dlt = cam[key] - cur[key];
     if (Math.abs(dlt) > (key === 'off' ? 0.05 : key === 'r' || key === 'fov' ? 1e-3 : 1e-4)) { cur[key] += dlt * k; active = true; } else cur[key] = cam[key];
+  }
+  if (e0 && active) {
+    var sp = Math.sin(cur.ph);
+    cur.tx = e0[0] + (e1[0] - e0[0]) * k - cur.r * sp * Math.sin(cur.th); cur.ty = e0[1] + (e1[1] - e0[1]) * k - cur.r * Math.cos(cur.ph); cur.tz = e0[2] + (e1[2] - e0[2]) * k - cur.r * sp * Math.cos(cur.th);
   }
   if (!active) tau = 0.09;
   var kc = 1 - Math.exp(-dt / 0.12);
@@ -2030,10 +2035,10 @@ function userMoved() {
   tau = 0.09; preset = false;
   dropHint();
 }
-function eyePos() { var sp = Math.sin(cam.ph); return [cam.tx + cam.r * sp * Math.sin(cam.th), cam.ty + cam.r * Math.cos(cam.ph), cam.tz + cam.r * sp * Math.cos(cam.th)]; }
+function eyePos(c) { if (!c) c = cam; var sp = Math.sin(c.ph); return [c.tx + c.r * sp * Math.sin(c.th), c.ty + c.r * Math.cos(c.ph), c.tz + c.r * sp * Math.cos(c.th)]; }
 function rotateBy(dx, dy) {
   if (eyeMode) {
-    var k = cam.fov * Math.PI / 180 / vh, e = eyePos();
+    var k = cam.fov * Math.PI / 180 / vh, e = eyePos(); spin = true;
     cam.th += dx * k; cam.ph = Math.min(2.2, Math.max(0.9, cam.ph + dy * k));
     var sp = Math.sin(cam.ph); cam.tx = e[0] - cam.r * sp * Math.sin(cam.th); cam.ty = e[1] - cam.r * Math.cos(cam.ph); cam.tz = e[2] - cam.r * sp * Math.cos(cam.th);
   } else { cam.th -= dx * 0.0055; cam.ph = Math.min(1.5, Math.max(0.0001, cam.ph - dy * 0.0055)); }
@@ -2051,11 +2056,20 @@ function zoomBy(f) {
   else cam.r = Math.min(cam.fov < 20 ? (OPT.ctx ? 2500 : 220) : (OPT.ctx ? 1200 : 70), Math.max(cam.fov < 20 ? 8 : 2.2, cam.r * f));
   userMoved(); updateCutTargets(); invalidate();
 }
+var ACC = { v0: 500, v1: 2000, tau: 0.04, eye: [5, 3], orbit: [2.5, 1] };
+function ramp(v) { var u = Math.min(1, Math.max(0, (v - ACC.v0) / (ACC.v1 - ACC.v0))); return u * u * (3 - 2 * u); }
+function swipe(p, dx, dy, t) {
+  var dt = (t - p.t) / 1000; p.t = t;
+  var a = dt > 0 ? 1 - Math.exp(-dt / ACC.tau) : 0, m = dt > 0 ? a / dt : 1 / ACC.tau;
+  p.sx = p.sx * (1 - a) + Math.abs(dx) * m; p.sy = p.sy * (1 - a) + Math.abs(dy) * m;
+  var g = eyeMode ? ACC.eye : ACC.orbit;
+  p.gx = 1 + (g[0] - 1) * ramp(p.sx); p.gy = 1 + (g[1] - 1) * ramp(p.sy);
+}
 canvas.addEventListener('pointerdown', function (e) {
   if (openSheet === 'rooms' || openSheet === 'wins') showSheet(null);
   if (e.pointerType === 'mouse') e.preventDefault();
   try { canvas.setPointerCapture(e.pointerId); } catch (x) { }
-  pts.set(e.pointerId, { x: e.clientX, y: e.clientY, b: e.button, sh: e.shiftKey });
+  pts.set(e.pointerId, { x: e.clientX, y: e.clientY, b: e.button, sh: e.shiftKey, t: e.timeStamp || performance.now(), sx: 0, sy: 0, gx: 1, gy: 1 });
   if (pts.size === 1) moved = 0;
   if (e.pointerType === 'mouse') { try { canvas.focus({ preventScroll: true }); } catch (x) { } }
 });
@@ -2063,9 +2077,10 @@ canvas.addEventListener('pointermove', function (e) {
   var p = pts.get(e.pointerId);
   if (!p) { if (e.pointerType === 'mouse') canvas.style.cursor = labelAt(e.clientX, e.clientY) ? 'pointer' : ''; return; }
   var dx = e.clientX - p.x, dy = e.clientY - p.y;
+  if (e.pointerType === 'touch') swipe(p, dx, dy, e.timeStamp || performance.now());
   if (pts.size === 1) {
     moved += Math.abs(dx) + Math.abs(dy);
-    if (e.pointerType === 'mouse' && (p.b === 2 || p.b === 1 || p.sh)) panBy(dx, dy); else rotateBy(dx, dy);
+    if (e.pointerType === 'mouse' && (p.b === 2 || p.b === 1 || p.sh)) panBy(dx, dy); else rotateBy(dx * p.gx, dy * p.gy);
   } else if (pts.size === 2) {
     var o = null; pts.forEach(function (v, id) { if (id !== e.pointerId) o = v; });
     var d0 = Math.hypot(p.x - o.x, p.y - o.y), d1 = Math.hypot(e.clientX - o.x, e.clientY - o.y);
@@ -2235,7 +2250,7 @@ window.__house = { G: G, P: P, OPT: OPT, ROOMS: ROOMS, cam: cam, cur: cur, scene
   env: function () { return { sky: sky.visible, fog: +scene.fog.density.toFixed(6), ceil: !!(ceilG && ceilG.visible), trees: ctxG.nTrees, shade: !!(ctxG.shade && ctxG.shadeOwn), glass: M.glass.opacity, lit: +M.cB.apt.emissive.r.toFixed(2), eyeCls: $('app').classList.contains('eye'), eye: [+camera.position.x.toFixed(2), +camera.position.y.toFixed(2), +camera.position.z.toFixed(2)] }; },
   info: function () { renderer.render(scene, camera); return { calls: renderer.info.render.calls, tris: renderer.info.render.triangles, tex: renderer.info.memory.textures, geo: renderer.info.memory.geometries }; },
   wallH: function () { var a = 1e9, b = 0; walls.forEach(function (W) { if (!W.fix) { if (W.cutT < a) a = W.cutT; if (W.cutT > b) b = W.cutT; } }); return [+a.toFixed(2), +b.toFixed(2)]; },
-  where: function () { return shown; }, sheet: function () { return openSheet; }, out: function () { return { id: OW.id, d: OW.d, at: OW.at, near: +camera.near.toFixed(3), cls: $('app').classList.contains('near') }; }, insets: function () { return [Math.round(insetTop), Math.round(insetBottom)]; }, free: function () { preset = false; },
+  where: function () { return shown; }, sheet: function () { return openSheet; }, acc: ACC, step: function (dt) { return step(dt); }, spin: function () { return spin; }, out: function () { return { id: OW.id, d: OW.d, at: OW.at, near: +camera.near.toFixed(3), cls: $('app').classList.contains('near') }; }, insets: function () { return [Math.round(insetTop), Math.round(insetBottom)]; }, free: function () { preset = false; },
   labels: function () { return labelItems.filter(function (it) { return it.on; }).map(function (it) { return it.room ? it.room.name + (it.d ? ' [치수]' : '') : it.el.textContent; }); },
   labelPos: function (id) { for (var i = 0; i < labelItems.length; i++) { var it = labelItems[i]; if (it.on && it.room && it.room.id === id) return [it.sx, it.sy]; } return null; } };
 })();
